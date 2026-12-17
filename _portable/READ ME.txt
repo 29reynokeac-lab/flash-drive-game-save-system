@@ -1,0 +1,67 @@
+Portable Save Sync (shared toolkit)
+===========================================================================
+
+Put this _portable folder next to one or more game folders, for example:
+
+  D:\games\_portable\
+  D:\games\Some Game\
+  D:\games\Another Game\
+
+Run one of the launchers in this folder:
+
+  Play (Portable).bat
+  Manage saves.bat
+  Add saves folder.bat
+
+You can also double-click Portable Saves.exe for a menu:
+
+  [1] Play the game you choose
+  [2] Edit save profiles
+  [0] Exit
+
+Edit save profiles lets you load a save profile, make a new save profile, or
+delete one.
+
+The exe also accepts play or profiles as a command-line argument. It uses the
+scripts in this folder when they are present; if the exe is copied somewhere by
+itself, it uses its built-in copies. When the exe is inside _portable, it treats
+the parent folder as the game library.
+
+For advanced options (backups, save folders, opening SaveData), use
+Manage saves.bat or Add saves folder.bat.
+
+The launcher lists the game folders next to _portable and asks which game to
+use. It detects the game name from the folder and finds the game executable
+automatically. Each game keeps its own _saves.txt and SaveData folder.
+
+Before launching a game, Play mode also applies the two Windows GameDVR
+registry settings from READ ME.txt automatically:
+  HKCU\SOFTWARE\Microsoft\Windows\CurrentVersion\GameDVR AppCaptureEnabled=0
+  HKCU\System\GameConfigStore GameDVR_Enabled=0
+So you do not need to run those two reg commands by hand before starting a
+game from _portable.
+
+Optional per-game settings
+--------------------------
+
+If a game needs an override, create _portable-settings.txt inside that game
+folder:
+
+  GameName=Some Game
+  GameExe=bin\SomeGame.exe
+  SaveKind=LOCALLOW
+  SavePath=Publisher\Some Game
+
+Only include the lines you need. GameName defaults to the folder name.
+GameExe defaults to an executable in the game folder whose name matches the
+game folder. SaveKind and SavePath are only used when the game has no
+_saves.txt yet; Add saves folder can add the real save folder instead.
+
+Custom save folders are stored with environment tokens like %USERPROFILE% or
+%LOCALAPPDATA% when they live under a standard user folder, so they follow the
+user account to another PC. A folder outside those roots (for example
+D:\Saves\MyGame) stays an absolute path and only works where that exact path
+exists.
+
+The existing per-game portable setup inside individual game folders is not
+changed by this shared toolkit. It can be used side by side while testing.
