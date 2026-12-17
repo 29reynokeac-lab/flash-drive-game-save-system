@@ -128,6 +128,35 @@ function Trim-EndSeparator([string]$Path) {
     return $Path.TrimEnd('\', '/')
 }
 
+# Store custom save folders in a form that follows the user to another PC when
+# possible, for example %USERPROFILE%\My Games\SomeGame instead of
+# C:\Users\Name\My Games\SomeGame. Paths outside these roots stay absolute.
+function ConvertTo-PortablePathToken([string]$Path) {
+    if ([string]::IsNullOrWhiteSpace($Path)) { return $Path }
+    $full = Trim-EndSeparator (Get-NormalizedPath $Path)
+    $roots = @(
+        [pscustomobject]@{ Token = '%LOCALAPPDATA%'; Path = $env:LOCALAPPDATA },
+        [pscustomobject]@{ Token = '%APPDATA%';      Path = $env:APPDATA },
+        [pscustomobject]@{ Token = '%USERPROFILE%';  Path = $env:USERPROFILE },
+        [pscustomobject]@{ Token = '%PUBLIC%';       Path = $env:PUBLIC },
+        [pscustomobject]@{ Token = '%ProgramData%';  Path = $env:ProgramData }
+    )
+    $roots = @($roots |
+        Where-Object { -not [string]::IsNullOrWhiteSpace($_.Path) } |
+        Sort-Object { $_.Path.Length } -Descending)
+
+    foreach ($root in $roots) {
+        $rootFull = Trim-EndSeparator (Get-NormalizedPath $root.Path)
+        if ($full.Equals($rootFull, [System.StringComparison]::OrdinalIgnoreCase)) {
+            return $root.Token
+        }
+        if ($full.StartsWith($rootFull + '\', [System.StringComparison]::OrdinalIgnoreCase)) {
+            return $root.Token + $full.Substring($rootFull.Length)
+        }
+    }
+    return $full
+}
+
 function Get-SaveRoot([string]$Kind) {
     switch ($Kind.ToUpperInvariant()) {
         'LOCALLOW'   { return (Join-Path $env:USERPROFILE 'AppData\LocalLow') }
@@ -182,6 +211,9 @@ function New-SaveEntry([string]$Kind, [string]$ConfigPath, [string]$Label) {
         $local = Get-NormalizedPath $ConfigPath
         $relative = Convert-ToSafeName (Split-Path -Leaf $local)
         $portable = Join-Path (Join-Path $DataDir 'Custom') $relative
+        if ($ConfigPath -notmatch '%[^%]+%' -and -not $ConfigPath.StartsWith('~')) {
+            $ConfigPath = ConvertTo-PortablePathToken $local
+        }
     }
     else {
         if (-not (Get-SaveRoot $Kind)) {
@@ -224,16 +256,20 @@ function New-SaveEntry([string]$Kind, [string]$ConfigPath, [string]$Label) {
 # _saves.txt handling
 # ---------------------------------------------------------------------------
 
-function Write-SavesFile([object[]]$Entries) {
+function Write-EntryFile([string]$Path, [object[]]$Entries) {
     $lines = @()
     foreach ($e in $Entries) {
         $lines += ('{0}|{1}|{2}' -f $e.Kind, $e.ConfigPath, $e.Label)
     }
-    $parent = Split-Path -Parent $SavesFile
+    $parent = Split-Path -Parent $Path
     if ($parent -and -not (Test-Path -LiteralPath $parent)) {
         [void](New-Item -ItemType Directory -Path $parent -Force)
     }
-    Set-Content -LiteralPath $SavesFile -Value $lines -Encoding ASCII
+    Set-Content -LiteralPath $Path -Value $lines -Encoding ASCII
+}
+
+function Write-SavesFile([object[]]$Entries) {
+    Write-EntryFile -Path $SavesFile -Entries $Entries
 }
 
 function Read-EntryLines([string]$Path) {
@@ -258,12 +294,35 @@ function Read-EntryLines([string]$Path) {
     return ,$result
 }
 
+# Older files stored custom save folders as absolute paths. If one is below a
+# known user root, rewrite it using an environment token so it follows the
+# user profile to another PC. Entries that already use %VAR% or ~ are left alone.
+function Test-EntryFileNeedsMigration([string]$Path) {
+    if (-not (Test-Path -LiteralPath $Path)) { return $false }
+    foreach ($line in (Get-Content -LiteralPath $Path -ErrorAction SilentlyContinue)) {
+        $line = $line.Trim()
+        if (-not $line -or $line.StartsWith('#')) { continue }
+        $parts = $line -split '\|', 3
+        if ($parts.Count -lt 2) { continue }
+        if ($parts[0].Trim().ToUpperInvariant() -ne 'CUSTOM') { continue }
+        $configPath = $parts[1].Trim()
+        if ($configPath -match '%[^%]+%' -or $configPath.StartsWith('~')) { continue }
+        try {
+            if ((ConvertTo-PortablePathToken $configPath) -ne $configPath) { return $true }
+        }
+        catch { }
+    }
+    return $false
+}
+
 function Read-SaveEntries {
+    $needsMigration = Test-EntryFileNeedsMigration $SavesFile
     $entries = Read-EntryLines $SavesFile
 
     if ($entries.Count -eq 0) {
         $entries.Add((New-SaveEntry $SaveKind $SavePath 'Main save'))
         Write-SavesFile $entries
+        $needsMigration = $false
     }
 
     $unique = New-Object System.Collections.Generic.List[object]
@@ -275,6 +334,7 @@ function Read-SaveEntries {
             $unique.Add($e)
         }
     }
+    if ($needsMigration) { Write-SavesFile $unique }
     return ,$unique
 }
 
@@ -513,8 +573,12 @@ function Get-Profiles {
 function Get-ProfileEntries([object]$Profile) {
     $entriesFile = Join-Path $Profile.Path 'entries.txt'
     if (Test-Path -LiteralPath $entriesFile) {
+        $needsMigration = Test-EntryFileNeedsMigration $entriesFile
         $entries = Read-EntryLines $entriesFile
-        if ($entries.Count -gt 0) { return ,$entries }
+        if ($entries.Count -gt 0) {
+            if ($needsMigration) { Write-EntryFile -Path $entriesFile -Entries $entries }
+            return ,$entries
+        }
     }
     return ,(Read-SaveEntries)
 }
@@ -526,12 +590,7 @@ function Write-ProfileInfo([string]$ProfilePath, [string]$Name, [string]$Created
         "Game=$GameName"
     )
     Set-Content -LiteralPath (Join-Path $ProfilePath 'profile.txt') -Value $lines -Encoding ASCII
-
-    $entryLines = @()
-    foreach ($e in $Entries) {
-        $entryLines += ('{0}|{1}|{2}' -f $e.Kind, $e.ConfigPath, $e.Label)
-    }
-    Set-Content -LiteralPath (Join-Path $ProfilePath 'entries.txt') -Value $entryLines -Encoding ASCII
+    Write-EntryFile -Path (Join-Path $ProfilePath 'entries.txt') -Entries $Entries
 }
 
 # ---------------------------------------------------------------------------
